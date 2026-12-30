@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.moekoe.dailyvip.data.DailyAttemptStore
 import com.moekoe.dailyvip.data.SessionStore
 import com.moekoe.dailyvip.protocol.AccountChoice
+import com.moekoe.dailyvip.protocol.AdvanceClaimPolicy
 import com.moekoe.dailyvip.protocol.ApiEnvelope
 import com.moekoe.dailyvip.protocol.DailyClaimPolicy
 import com.moekoe.dailyvip.protocol.DeviceInfo
@@ -284,6 +285,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Manual "提前领取" on the success screen. Retries today first, then
+     * attempts each of the following N calendar days in order. Already claimed
+     * dates are deliberately attempted again as well, because the KuGou client
+     * UI and the backend VIP state can be out of sync.
+     */
+    fun advanceClaim(advanceDays: Int) {
+        if (_uiState.value.screen !is AppScreen.Success) return
+        if (session == null) {
+            handleExpiredSession()
+            return
+        }
+        if (flowJob?.isActive == true) return
+
+        val days = advanceDays.coerceIn(1, AdvanceClaimPolicy.MAX_ADVANCE_DAYS)
+        flowJob?.cancel()
+        _uiState.value = UiState(screen = AppScreen.Working("正在准备提前领取…"))
+        flowJob = viewModelScope.launch { runAdvanceClaim(days) }
+    }
+
+    /**
      * Called when the activity resumes. If the process stayed alive across
      * midnight, a successful or failed result screen from the previous day
      * should automatically run the new day's attempt once.
@@ -428,6 +449,120 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    private suspend fun runAdvanceClaim(advanceDays: Int) {
+        val currentSession = session ?: run {
+            handleExpiredSession()
+            return
+        }
+        val activeDevice = try {
+            withContext(Dispatchers.IO) { ensureDevice() }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            showFailure(loginErrorMessage(error), null)
+            return
+        }
+
+        val today = chinaToday()
+        val dates = AdvanceClaimPolicy.targetDates(LocalDate.parse(today), advanceDays)
+        var newlyAccepted = 0
+        var alreadyClaimed = 0
+        var failure: String? = null
+        var failedDate: String? = null
+
+        for ((index, date) in dates.withIndex()) {
+            setWorking("正在领取 $date（${index + 1}/${dates.size}）…")
+            val claimResult = try {
+                withContext(Dispatchers.IO) {
+                    api.claimVip(activeDevice, currentSession, date)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                failure = loginErrorMessage(error)
+                failedDate = date
+                break
+            }
+
+            if (claimResult.isAuthExpired) {
+                handleExpiredSession()
+                return
+            }
+            if (!DailyClaimPolicy.isClaimAccepted(claimResult.status, claimResult.code)) {
+                failure = AppError.messageForApi(claimResult.code, claimResult.message, claimResult.httpStatus)
+                failedDate = date
+                break
+            }
+
+            if (claimResult.isSuccess) {
+                newlyAccepted++
+            } else {
+                alreadyClaimed++
+            }
+            if (date == today) {
+                dailyAttempts.markClaimAccepted(currentSession.userId, today)
+            }
+            if (index < dates.lastIndex) delay(ADVANCE_CLAIM_INTERVAL_MS)
+        }
+
+        delay(600)
+        setWorking("正在确认会员权益…")
+        var finalStatus: VipStatus? = null
+        var statusError: String? = null
+        for (attempt in 0 until 3) {
+            val check = try {
+                withContext(Dispatchers.IO) { api.fetchVip(activeDevice, currentSession) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                statusError = loginErrorMessage(error)
+                null
+            }
+
+            if (check != null) {
+                if (check.isAuthExpired) {
+                    handleExpiredSession()
+                    return
+                }
+                if (check.isSuccess) {
+                    val parsed = VipStatusParser.parse(check.data)
+                    finalStatus = parsed
+                    if (parsed.hasVip) break
+                } else {
+                    statusError = AppError.messageForApi(check.code, check.message, check.httpStatus)
+                }
+            }
+            if (attempt < 2) delay(800)
+        }
+
+        val confirmed = finalStatus
+        if (failure != null) {
+            val processed = newlyAccepted + alreadyClaimed
+            val prefix = if (processed > 0) "已完成 $processed 天；" else ""
+            showFailure("$prefix${failedDate ?: "领取"} 失败：$failure", confirmed)
+            return
+        }
+        if (confirmed == null) {
+            showFailure(statusError ?: "无法确认会员状态，请检查网络后重试", null)
+            return
+        }
+        if (!confirmed.hasVip) {
+            showFailure("领取请求已受理，但未查询到有效会员，请稍后重试", confirmed)
+            return
+        }
+
+        showSuccess(
+            advanceSuccessDetail(
+                advanceDays = advanceDays,
+                startDate = today,
+                endDate = dates.last(),
+                newlyAccepted = newlyAccepted,
+                alreadyClaimed = alreadyClaimed,
+            ),
+            confirmed,
+        )
     }
 
     private suspend fun claimAndUpgrade(
@@ -581,6 +716,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         VipAction.NONE -> "已拥有概念版 VIP，本次无需领取或升级"
     }
 
+    private fun advanceSuccessDetail(
+        advanceDays: Int,
+        startDate: String,
+        endDate: String,
+        newlyAccepted: Int,
+        alreadyClaimed: Int,
+    ): String = when {
+        alreadyClaimed == 0 ->
+            "已领取今天及未来 $advanceDays 天，共 ${newlyAccepted + alreadyClaimed} 天畅听 VIP"
+
+        newlyAccepted == 0 ->
+            "$startDate 至 $endDate 共 $alreadyClaimed 天此前均已领取，已重新确认"
+
+        else ->
+            "已完成 $startDate 至 $endDate：新领取 $newlyAccepted 天，$alreadyClaimed 天此前已领取"
+    }
+
     private fun isAcceptedUpgrade(result: ApiEnvelope): Boolean =
         result.isSuccess || result.code == 297000 || result.code == 297002
 
@@ -726,6 +878,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val TAG = "DailyVip"
+        private const val ADVANCE_CLAIM_INTERVAL_MS = 800L
         private val PHONE_REGEX = Regex("^1\\d{10}$")
     }
 }

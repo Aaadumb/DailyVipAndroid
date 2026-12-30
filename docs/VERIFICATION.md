@@ -18,10 +18,11 @@ gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 
 ### 测试
 
-- 普通测试运行：31 项，0 failures，0 errors，1 skipped；跳过项是需显式启用的无账号网络探测。
-- 使用 `RUN_NETWORK_PROBE=1` 并强制重跑：31 项，0 failures，0 errors，0 skipped。
+- 普通测试运行：37 项，0 failures，0 errors，1 skipped；跳过项是需显式启用的无账号网络探测（实际执行 36 项）。
+- 使用 `RUN_NETWORK_PROBE=1` 并强制重跑：37 项，0 failures，0 errors，0 skipped。
 - 联机探测输出：`Network probe OK: dfid length=24, QQ url length=560`。
-- 覆盖：MD5/AES/签名/raw RSA 与固定版本 `kugoumusicapi` 的对照向量；VIP 状态解析、过期/未来窗口、已有概念跳过、仅畅听升级、无会员领取升级；QQ 回调与域名白名单；7 项账号/VIP 信息卡测试；5 项每日门控测试（首次/跨天强制、当天后续状态判断、成功或今日已领取才记账、手动强制刷新）。
+- 本次首次启用联机探测时，设备登记接口一度未返回 `dfid`，该项探测失败；随后单独重跑联机探测和完整 37 项测试均通过。该探测依赖第三方接口，可能偶发失败，不作为常规构建必需项。
+- 覆盖：MD5/AES/签名/raw RSA 与固定版本 `kugoumusicapi` 的对照向量；VIP 状态解析、过期/未来窗口、已有概念跳过、仅畅听升级、无会员领取升级；QQ 回调与域名白名单；7 项账号/VIP 信息卡测试；5 项每日门控测试（首次/跨天强制、当天后续状态判断、成功或今日已领取才记账、手动强制刷新）；6 项提前领取规则测试（默认 3 天、1/31 边界、小数向下取整、无效输入、日期跨年、最多覆盖到今天后第 31 天）。
 
 ### Lint
 
@@ -31,15 +32,15 @@ gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ### APK
 
 - 路径：`app/build/outputs/apk/debug/app-debug.apk`
-- 大小：10,455,020 字节
+- 大小：10,400,310 字节
 - 包名：`com.moekoe.dailyvip`
-- 版本：1.1.1（versionCode 5）
+- 版本：1.1.2（versionCode 6）
 - minSdk 26 / targetSdk 35 / compileSdk 35
 - 标签：每日畅听
 - 权限：INTERNET（另有 AndroidX 自动加入的仅本应用动态接收器权限）
 - `zipalign -c 4`：通过
 - `apksigner verify`：通过，APK Signature Scheme v2，证书为 `CN=Android Debug`
-- SHA-256：`D1E54C3E6E03CD6318B5E49DE7DAEE20B5166DD0570B0A6C0BE14416493E068B`
+- SHA-256：`CDF2E4F717178491889520C36DB0CD19694FF8A810251B8D9CAD415B83035E29`
 
 ### QQ 登录页修复（1.0.1 + 1.0.2）
 
@@ -65,12 +66,20 @@ gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 - 单元测试：新增 5 项 `DailyClaimPolicyTest`，覆盖首次/跨天强制申请、同日后续状态判断、领取接受条件，以及手动强制刷新；完整 31 项测试（包含联机探测）全部通过。
 - 真机验证：1.1.1 测试 APK 已由维护者在 Android 真机验证通过，包括零点后的每日首次强制申请和成功页“强制刷新”；测试 APK 为 debug 签名，安装包版本 `1.1.1`、`versionCode=5`。
 
+### 1.1.2 成功页提前领取与按钮顺序
+
+- 行为：成功页底部按钮顺序调整为“强制刷新”“提前领取”“退出程序”。弹窗标题为“提前领取”，输入框标签为“未来天数（不含今天）”，默认 3，提示“1–31 天，默认 3”；小数向下取整，小于 1 或无效输入按 1 天，大于 31 按 31 天。弹窗动态显示“先重试今天，再领明天起 N 天（至日期）”，并提示已领取也会重试、仅领畅听 VIP、概念版仍需每天升级；超过 7 天时显示风控提示。
+- 领取流程：以北京时间的今天为起点，先尝试领取今天，再依次请求明天到“今天 + 输入天数”的每个日期，最多到今天后第 31 天。所有日期均重新请求，即使已领取也不跳过；`131001` 按已领取处理并继续，其他错误停止本轮；完成后重新查询权益。该流程只领取畅听 VIP，不调用概念版升级。
+- 单元测试：新增 6 项 `AdvanceClaimPolicyTest`，覆盖默认值、1/31 边界、小数向下取整、无效输入、跨年日期和 31 天后上限；完整 37 项（包含联机探测）全部通过。
+- 真机验证：维护者已在 Android 真机确认 1.1.2 的“提前领取”、弹窗内容和按钮顺序通过；测试 APK 为 debug 签名，安装包版本 `1.1.2`、`versionCode=6`。
+
 ## 未验证
 
 - 不同屏幕尺寸、字体缩放和浅色模式的系统化适配验证。
 - 短信验证码发送、短信实际登录、多账号选择。
 - QQ 真实账号登录、腾讯安全验证/授权确认流程、`openid/access_token` 回传。
-- 真实账号下除零点首次申请和强制刷新外的其他边界场景（如活动结束、风控提示等）。
+- 真实账号下除零点首次申请、强制刷新和提前领取外的其他边界场景（如活动结束、风控拒绝、跨零点、网络中断等）。
+- 提前领取后服务端权益到期时间与输入天数的精确对应关系（受酷狗账号规则和风控影响）。
 - Android Keystore 会话保存/恢复的专项验证。
 
 上述项目需要安装到设备后使用本人账号验证。

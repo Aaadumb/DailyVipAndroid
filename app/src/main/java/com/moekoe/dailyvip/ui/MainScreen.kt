@@ -16,19 +16,31 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.moekoe.dailyvip.protocol.AdvanceClaimPolicy
+import com.moekoe.dailyvip.protocol.VipStatusParser
+import java.time.LocalDate
 
 @Composable
 fun MainScreen(
@@ -36,6 +48,7 @@ fun MainScreen(
     onLogout: () -> Unit,
     onRetry: () -> Unit,
     onForceRefresh: () -> Unit,
+    onAdvanceClaim: (Int) -> Unit,
     onExitApp: () -> Unit,
 ) {
     Column(
@@ -64,7 +77,12 @@ fun MainScreen(
             ) {
                 when (screen) {
                     is AppScreen.Working -> WorkingContent(screen.stage, onExitApp)
-                    is AppScreen.Success -> SuccessContent(screen, onForceRefresh, onExitApp)
+                    is AppScreen.Success -> SuccessContent(
+                        screen = screen,
+                        onAdvanceClaim = onAdvanceClaim,
+                        onForceRefresh = onForceRefresh,
+                        onExitApp = onExitApp,
+                    )
                     is AppScreen.Failure -> FailureContent(screen, onRetry, onExitApp)
                     else -> Unit
                 }
@@ -102,9 +120,15 @@ private fun WorkingContent(stage: String, onExitApp: () -> Unit) {
 @Composable
 private fun SuccessContent(
     screen: AppScreen.Success,
+    onAdvanceClaim: (Int) -> Unit,
     onForceRefresh: () -> Unit,
     onExitApp: () -> Unit,
 ) {
+    var showAdvanceDialog by rememberSaveable { mutableStateOf(false) }
+    var advanceInput by rememberSaveable {
+        mutableStateOf(AdvanceClaimPolicy.DEFAULT_ADVANCE_DAYS.toString())
+    }
+
     Spacer(Modifier.height(8.dp))
     ResultMark(success = true)
     Spacer(Modifier.height(22.dp))
@@ -123,7 +147,7 @@ private fun SuccessContent(
     )
     Spacer(Modifier.height(20.dp))
     VipInfoCard(screen.info)
-    Spacer(Modifier.height(18.dp))
+    Spacer(Modifier.height(16.dp))
     Button(
         onClick = onForceRefresh,
         modifier = Modifier
@@ -134,8 +158,95 @@ private fun SuccessContent(
         Text("强制刷新")
     }
     Spacer(Modifier.height(10.dp))
+    OutlinedButton(
+        onClick = {
+            advanceInput = AdvanceClaimPolicy.DEFAULT_ADVANCE_DAYS.toString()
+            showAdvanceDialog = true
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp),
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        Text("提前领取")
+    }
+    Spacer(Modifier.height(10.dp))
     ExitProgramButton(onExitApp)
     Spacer(Modifier.height(16.dp))
+
+    if (showAdvanceDialog) {
+        AdvanceClaimDialog(
+            input = advanceInput,
+            onInputChange = { advanceInput = it },
+            onDismiss = { showAdvanceDialog = false },
+            onConfirm = { days ->
+                showAdvanceDialog = false
+                onAdvanceClaim(days)
+            },
+        )
+    }
+}
+
+@Composable
+private fun AdvanceClaimDialog(
+    input: String,
+    onInputChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    val effectiveDays = AdvanceClaimPolicy.normalizeDays(input)
+    val today = LocalDate.now(VipStatusParser.CHINA_ZONE)
+    val endDate = today.plusDays(effectiveDays.toLong())
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("提前领取") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = onInputChange,
+                    label = { Text("未来天数（不含今天）") },
+                    supportingText = {
+                        Text("1–31 天，默认 3")
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "先重试今天，再领明天起 $effectiveDays 天（至 $endDate）。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "已领取也会重试；仅领畅听 VIP，概念版仍需每天升级。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (effectiveDays > 7) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "提示：超过 7 天可能增加风控风险。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(effectiveDays) }) {
+                Text("开始领取")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
 }
 
 @Composable

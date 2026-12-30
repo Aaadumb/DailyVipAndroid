@@ -52,6 +52,7 @@ fun DailyVipApp(
             onLogout = viewModel::logout,
             onRetry = viewModel::retryVip,
             onForceRefresh = viewModel::forceRefreshVip,
+            onAdvanceClaim = viewModel::advanceClaim,
             onExitApp = {
                 viewModel.stopBackgroundForExit()
                 onExitApp()
