@@ -35,6 +35,7 @@ fun MainScreen(
     screen: AppScreen,
     onLogout: () -> Unit,
     onRetry: () -> Unit,
+    onForceRefresh: () -> Unit,
     onExitApp: () -> Unit,
 ) {
     Column(
@@ -63,7 +64,7 @@ fun MainScreen(
             ) {
                 when (screen) {
                     is AppScreen.Working -> WorkingContent(screen.stage, onExitApp)
-                    is AppScreen.Success -> SuccessContent(screen, onExitApp)
+                    is AppScreen.Success -> SuccessContent(screen, onForceRefresh, onExitApp)
                     is AppScreen.Failure -> FailureContent(screen, onRetry, onExitApp)
                     else -> Unit
                 }
@@ -99,7 +100,11 @@ private fun WorkingContent(stage: String, onExitApp: () -> Unit) {
 }
 
 @Composable
-private fun SuccessContent(screen: AppScreen.Success, onExitApp: () -> Unit) {
+private fun SuccessContent(
+    screen: AppScreen.Success,
+    onForceRefresh: () -> Unit,
+    onExitApp: () -> Unit,
+) {
     Spacer(Modifier.height(8.dp))
     ResultMark(success = true)
     Spacer(Modifier.height(22.dp))
@@ -119,6 +124,16 @@ private fun SuccessContent(screen: AppScreen.Success, onExitApp: () -> Unit) {
     Spacer(Modifier.height(20.dp))
     VipInfoCard(screen.info)
     Spacer(Modifier.height(18.dp))
+    Button(
+        onClick = onForceRefresh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp),
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        Text("强制刷新")
+    }
+    Spacer(Modifier.height(10.dp))
     ExitProgramButton(onExitApp)
     Spacer(Modifier.height(16.dp))
 }

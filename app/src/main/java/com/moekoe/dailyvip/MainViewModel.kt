@@ -5,9 +5,11 @@ import android.util.Log
 import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.moekoe.dailyvip.data.DailyAttemptStore
 import com.moekoe.dailyvip.data.SessionStore
 import com.moekoe.dailyvip.protocol.AccountChoice
 import com.moekoe.dailyvip.protocol.ApiEnvelope
+import com.moekoe.dailyvip.protocol.DailyClaimPolicy
 import com.moekoe.dailyvip.protocol.DeviceInfo
 import com.moekoe.dailyvip.protocol.KugouApi
 import com.moekoe.dailyvip.protocol.KugouApiException
@@ -38,12 +40,14 @@ import java.time.format.DateTimeFormatter
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val store = SessionStore(application)
+    private val dailyAttempts = DailyAttemptStore(application)
     private val api = KugouApi()
 
     private var session: UserSession? = null
     private var device: DeviceInfo = store.loadOrCreateDevice()
     private var flowJob: Job? = null
     private var countdownJob: Job? = null
+    private var lastAutoTriggerDate: String? = null
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -266,6 +270,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startVipFlow()
     }
 
+    /**
+     * Manual "强制刷新" on the success screen: always perform claim + upgrade,
+     * ignoring both the daily record and the VIP query's skip decision.
+     */
+    fun forceRefreshVip() {
+        if (session == null) {
+            handleExpiredSession()
+            return
+        }
+        if (flowJob?.isActive == true) return
+        startVipFlow(forceRefresh = true)
+    }
+
+    /**
+     * Called when the activity resumes. If the process stayed alive across
+     * midnight, a successful or failed result screen from the previous day
+     * should automatically run the new day's attempt once.
+     */
+    fun onAppForegrounded() {
+        if (session == null || flowJob?.isActive == true) return
+        val screen = _uiState.value.screen
+        if (screen !is AppScreen.Success && screen !is AppScreen.Failure) return
+        if (lastAutoTriggerDate == chinaToday()) return
+        startVipFlow()
+    }
+
     fun logout() {
         flowJob?.cancel()
         flowJob = null
@@ -291,17 +321,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         clearWebViewCookies()
     }
 
-    private fun startVipFlow() {
+    private fun startVipFlow(forceRefresh: Boolean = false) {
         if (session == null) {
             handleExpiredSession()
             return
         }
+        lastAutoTriggerDate = chinaToday()
         flowJob?.cancel()
-        _uiState.value = UiState(screen = AppScreen.Working("正在检查 VIP 状态…"))
-        flowJob = viewModelScope.launch { runVipFlow() }
+        _uiState.value = UiState(
+            screen = AppScreen.Working(
+                if (forceRefresh) "正在强制刷新…" else "正在检查 VIP 状态…",
+            ),
+        )
+        flowJob = viewModelScope.launch { runVipFlow(forceRefresh) }
     }
 
-    private suspend fun runVipFlow() {
+    private suspend fun runVipFlow(forceRefresh: Boolean) {
         val currentSession = session ?: run {
             handleExpiredSession()
             return
@@ -312,6 +347,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             throw cancel
         } catch (error: Exception) {
             showFailure(loginErrorMessage(error), null)
+            return
+        }
+
+        val receiveDay = chinaToday()
+        val forceDaily = DailyClaimPolicy.requiresForcedAttempt(
+            today = receiveDay,
+            lastAcceptedDate = dailyAttempts.lastClaimAcceptedDate(currentSession.userId),
+            forceRefresh = forceRefresh,
+        )
+        if (forceDaily) {
+            claimAndUpgrade(
+                currentSession = currentSession,
+                activeDevice = activeDevice,
+                initial = null,
+                receiveDay = receiveDay,
+            )
             return
         }
 
@@ -369,63 +420,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             VipAction.CLAIM_AND_UPGRADE -> {
-                setWorking("正在领取畅听 VIP…")
-                val claimResult = try {
-                    withContext(Dispatchers.IO) {
-                        api.claimVip(activeDevice, currentSession, chinaToday())
-                    }
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (error: Exception) {
-                    showFailure(loginErrorMessage(error), null)
-                    return
-                }
-
-                if (!claimResult.isSuccess && claimResult.code != 131001) {
-                    if (claimResult.isAuthExpired) {
-                        handleExpiredSession()
-                    } else {
-                        showFailure(
-                            AppError.messageForApi(claimResult.code, claimResult.message, claimResult.httpStatus),
-                            initialStatus,
-                        )
-                    }
-                    return
-                }
-                val duplicateClaim = !claimResult.isSuccess && claimResult.code == 131001
-
-                delay(500)
-                setWorking("正在尝试升级概念 VIP…")
-                val upgradeResult = try {
-                    withContext(Dispatchers.IO) { api.upgradeVip(activeDevice, currentSession) }
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    null
-                }
-                if (upgradeResult?.isAuthExpired == true) {
-                    handleExpiredSession()
-                    return
-                }
-                val upgradeAccepted = upgradeResult?.let(::isAcceptedUpgrade) == true
-
-                delay(600)
-                verifyAfterChange(
+                claimAndUpgrade(
                     currentSession = currentSession,
                     activeDevice = activeDevice,
                     initial = initialStatus,
-                    action = VipAction.CLAIM_AND_UPGRADE,
-                    duplicateClaim = duplicateClaim,
-                    upgradeAccepted = upgradeAccepted,
+                    receiveDay = receiveDay,
                 )
             }
         }
     }
 
+    private suspend fun claimAndUpgrade(
+        currentSession: UserSession,
+        activeDevice: DeviceInfo,
+        initial: VipStatus?,
+        receiveDay: String,
+    ) {
+        setWorking("正在领取畅听 VIP…")
+        val claimResult = try {
+            withContext(Dispatchers.IO) {
+                api.claimVip(activeDevice, currentSession, receiveDay)
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            showFailure(loginErrorMessage(error), null)
+            return
+        }
+
+        if (!DailyClaimPolicy.isClaimAccepted(claimResult.status, claimResult.code)) {
+            if (claimResult.isAuthExpired) {
+                handleExpiredSession()
+            } else {
+                showFailure(
+                    AppError.messageForApi(claimResult.code, claimResult.message, claimResult.httpStatus),
+                    initial,
+                )
+            }
+            return
+        }
+
+        // Only an accepted claim advances the daily gate. A network error,
+        // risk-control rejection or auth expiry leaves the day retryable.
+        dailyAttempts.markClaimAccepted(currentSession.userId, receiveDay)
+        val duplicateClaim = !claimResult.isSuccess && claimResult.code == 131001
+
+        delay(500)
+        setWorking("正在尝试升级概念 VIP…")
+        val upgradeResult = try {
+            withContext(Dispatchers.IO) { api.upgradeVip(activeDevice, currentSession) }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        }
+        if (upgradeResult?.isAuthExpired == true) {
+            handleExpiredSession()
+            return
+        }
+        val upgradeAccepted = upgradeResult?.let(::isAcceptedUpgrade) == true
+
+        delay(600)
+        verifyAfterChange(
+            currentSession = currentSession,
+            activeDevice = activeDevice,
+            initial = initial,
+            action = VipAction.CLAIM_AND_UPGRADE,
+            duplicateClaim = duplicateClaim,
+            upgradeAccepted = upgradeAccepted,
+        )
+    }
+
     private suspend fun verifyAfterChange(
         currentSession: UserSession,
         activeDevice: DeviceInfo,
-        initial: VipStatus,
+        initial: VipStatus?,
         action: VipAction,
         duplicateClaim: Boolean,
         upgradeAccepted: Boolean,
@@ -462,11 +531,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val confirmed = finalStatus
         val hasConfirmedVip = confirmed?.hasVip == true
         val canUsePreviouslyConfirmedListening =
-            !hasConfirmedVip && action == VipAction.UPGRADE_ONLY && initial.hasListening
+            !hasConfirmedVip && action == VipAction.UPGRADE_ONLY && initial?.hasListening == true
 
         when {
             canUsePreviouslyConfirmedListening -> {
-                showSuccess("畅听 VIP 仍然有效，概念版升级状态暂未确认", initial)
+                showSuccess("畅听 VIP 仍然有效，概念版升级状态暂未确认", initial!!)
             }
             hasConfirmedVip -> {
                 showSuccess(successDetail(confirmed!!, action, duplicateClaim, upgradeAccepted), confirmed)
