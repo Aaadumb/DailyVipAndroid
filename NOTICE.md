@@ -5,9 +5,9 @@ endorsed by, or distributed by Kugou or Tencent.
 
 Protocol behaviour was reimplemented from:
 
-- `MoeKoeMusic/MoeKoeMusic` (GPL-2.0-only), the desktop project in this
-  workspace.
-- `MakcRe/KuGouMusicApi` at commit
+- [MoeKoeMusic/MoeKoeMusic](https://github.com/MoeKoeMusic/MoeKoeMusic)
+  (GPL-2.0-only), the upstream desktop project.
+- [MakcRe/KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi) at commit
   `43136d7efbdecf46db9f15669237f082a70e2e6d` (MIT), especially its login,
   device registration, daily-VIP and signing modules.
 
