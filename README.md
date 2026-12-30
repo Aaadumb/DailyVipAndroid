@@ -4,7 +4,7 @@
 
 > 非酷狗官方应用，与酷狗、腾讯均无关联。核心接口由第三方逆向实现移植而来，可能随官方接口变化而失效；仅应使用自己的账号。
 
-## 当前规则
+## 运行规则
 
 启动或登录后自动执行，没有额外的“领取”按钮：
 
@@ -38,23 +38,28 @@
 
 ## 构建
 
-环境：JDK 17 或更高（本机用 JDK 21）、Android SDK Platform 35、Build-Tools 35.0.0。
+环境：JDK 17 或更高、Android SDK Platform 35、Build-Tools 35.0.0。
 
-```bat
-cd DailyVipAndroid
+在项目根目录执行：
+
+```text
+# macOS / Linux
+sh gradlew :app:assembleDebug
+
+# Windows
 gradlew.bat :app:assembleDebug
 ```
 
 APK 输出位置：
 
 ```text
-app\build\outputs\apk\debug\app-debug.apk
+app/build/outputs/apk/debug/app-debug.apk
 ```
 
 安装到已开启 USB 调试的设备：
 
 ```bat
-adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 这是 debug 签名 APK；正式发布需自行生成并保管 release keystore。
@@ -63,23 +68,24 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 
 已实际执行：
 
-```bat
-gradlew.bat :app:testDebugUnitTest
-gradlew.bat :app:lintDebug
-gradlew.bat :app:assembleDebug
+```text
+# macOS / Linux
+sh gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+
+# Windows
+gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-- 26 项 JVM 测试通过（其中 1 项需设置 `RUN_NETWORK_PROBE=1` 的联机探测默认跳过），覆盖 AES/MD5/签名/raw RSA 与参考实现对照、VIP 状态解析及四种分支、QQ 回调解析、账号/VIP 信息卡内容。
-- 设置 `RUN_NETWORK_PROBE=1` 后，无账号联机探测通过：设备登记接口返回 24 位 `dfid`，QQ 授权页可正常取得。
+- 25 项 JVM 测试默认运行；设置 `RUN_NETWORK_PROBE=1` 后，26 项测试（含无账号联机探测）全部通过。联机探测确认设备登记接口返回 24 位 `dfid`，QQ 授权页可正常取得。测试覆盖 AES/MD5/签名/raw RSA 与参考实现对照、VIP 状态解析及四种分支、QQ 回调解析、账号/VIP 信息卡内容。
 - Android Lint 0 errors（仅保留 3 个启动图标资源类提示），APK 已通过 `zipalign`、`aapt2` 与 `apksigner` 校验。
-- 已在 CHL-AN00 / Android 11 真机验证 QQ 登录页显示与输入光标修复、成功/失败页排版、“退出程序”结束进程并移除任务。
+- 已在 Android 11 真机（系统 WebView 83）验证 QQ 登录页显示与输入光标修复、成功/失败页排版、“退出程序”结束进程并移除任务。
 - **未执行真实账号的短信/QQ 登录、会员领取升级及会话恢复验证**；腾讯后续安全验证与授权回调也需安装后实测。
 
-## 源码依据
+## 参考项目
 
-- 原桌面项目：`MoeKoeMusic`（当前工作区），领取入口在 `src/views/Library.vue` 与 `src/components/player/Helpers.js`。
-- 协议依赖：`MakcRe/KuGouMusicApi`，固定提交 `43136d7efbdecf46db9f15669237f082a70e2e6d`，项目声明 MIT License。
-- 新工程只移植了完成本流程需要的协议调用，没有引入原项目的 Node 服务。
+- 桌面项目：[MoeKoeMusic](https://github.com/MoeKoeMusic/MoeKoeMusic)，相关领取逻辑位于其 `src/views/Library.vue` 与 `src/components/player/Helpers.js`。
+- 协议参考：[KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi)，基于提交 `43136d7efbdecf46db9f15669237f082a70e2e6d`，项目声明 MIT License。
+- 本项目只移植了完成本流程需要的协议调用，没有引入原项目的 Node 服务。
 
 ## 更新记录
 
